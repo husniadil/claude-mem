@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import { join, posix, win32 } from 'node:path';
 import { tmpdir } from 'node:os';
-import { bucketFileAvailable, copyCoversSource, fileKind, isLocalPath, mergeProducts, productsFromDeliverable, productsFromFields, productsFromObservation, productsFromToolUse, recordedFile } from '../../../src/services/work-view/work-product.mjs';
+import { Database } from 'bun:sqlite';
+import { bucketFileAvailable, copyCoversSource, fileKind, isLocalPath, mergeProducts, productsFromDeliverable, productsFromFields, productsFromObservation, productsFromToolUse, readProductRecords, recordedFile } from '../../../src/services/work-view/work-product.mjs';
 import { buildHumanRequests } from '../../../src/services/work-view/request-projection.mjs';
 
 const call = (extra) => ({ id: 5, session_db_id: 7, prompt_number: 1, created_at_epoch: 100, ...extra });
@@ -163,4 +164,32 @@ test('a bucket copy covers the source record only while it is on disk and the so
     const [unchanged] = buildHumanRequests({ agents }, records).humanRequests;
     assert.deepEqual(unchanged.workProduct.map((product) => product.title), ['Launch report']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('product records are found through the time indexes, newest id first, without walking the whole table', () => {
+  const database = new Database(':memory:');
+  try {
+    database.exec(`CREATE TABLE tool_uses (id INTEGER PRIMARY KEY, session_db_id INTEGER, prompt_number INTEGER, tool_name TEXT, tool_input TEXT, tool_response TEXT, created_at_epoch INTEGER);
+      CREATE INDEX idx_tool_uses_tool_name ON tool_uses(tool_name);
+      CREATE INDEX idx_tool_uses_created_at_epoch ON tool_uses(created_at_epoch);
+      CREATE TABLE observations (id INTEGER PRIMARY KEY, memory_session_id TEXT, prompt_number INTEGER, files_modified TEXT, created_at_epoch INTEGER);
+      CREATE INDEX idx_observations_created ON observations(created_at_epoch DESC);
+      CREATE TABLE deliverables (id INTEGER PRIMARY KEY, project TEXT, content_session_id TEXT, platform_source TEXT, title TEXT, kind TEXT, source_path TEXT, bucket_path TEXT, created_at_epoch INTEGER);`);
+    const addCall = database.prepare("INSERT INTO tool_uses (id, tool_name, tool_input, created_at_epoch) VALUES (?, 'Artifact', '{}', ?)");
+    const addObservation = database.prepare('INSERT INTO observations (id, files_modified, created_at_epoch) VALUES (?, \'["/w/a.html"]\', ?)');
+    // Ids and times disagree (a synced row lands later), and id 1 is older than the window.
+    for (const [id, atEpoch] of [[1, 50], [2, 300], [3, 100], [4, 200]]) { addCall.run(id, atEpoch); addObservation.run(id, atEpoch); }
+    const scans = [];
+    const read = (sql, params) => {
+      scans.push(...database.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params).map((row) => row.detail).filter((detail) => /^SCAN (tool_uses|observations)/.test(detail)));
+      return database.prepare(sql).all(...params);
+    };
+    // At the default limit: SQLite plans by the bound LIMIT, and a small one takes the index either way.
+    const records = readProductRecords(read, 100);
+    assert.deepEqual(records.productCalls.map((row) => row.id), [4, 3, 2]);
+    assert.deepEqual(records.productObservations.map((row) => row.id), [4, 3, 2]);
+    assert.deepEqual(scans, []);
+    const newest = readProductRecords(read, 100, 2);
+    assert.deepEqual([newest.productCalls, newest.productObservations].map((rows) => rows.map((row) => row.id)), [[4, 3], [4, 3]]);
+  } finally { database.close(); }
 });

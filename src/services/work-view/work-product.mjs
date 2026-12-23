@@ -364,20 +364,22 @@ export function fileUrl(product) {
 const FILE_EXTENSION_PATTERN = Object.keys(FILE_KINDS).map((extension) => `files_modified LIKE '%${extension}"%'`).join(' OR ');
 
 /** Recorded calls and observations that may hold work product since `sinceEpoch`.
- * Git commands are read separately so their volume never crowds out publishers. */
+ * Git commands are read separately so their volume never crowds out publishers.
+ * husni fork: `+id` keeps SQLite from serving ORDER BY by walking the whole table newest id first. Few rows match, so
+ * the LIMIT never ended that walk: 38 s on a 6 GB database, with the worker blocked. The time index takes 3 s. */
 export function readProductRecords(read, sinceEpoch, limit = 2000) {
   const publishingCalls = read(`SELECT id, session_db_id, prompt_number, tool_name, tool_input, tool_response, created_at_epoch FROM tool_uses
     WHERE created_at_epoch >= ? AND (tool_name IN ('Artifact', 'mcp__claude_ai_Notion__notion-create-pages', 'mcp__claude_ai_Claude_Docs__batch', 'mcp__claude_ai_Claude_Docs__create')
       OR tool_name LIKE '%chatgpt_space__create_page' OR tool_name LIKE '%sites__save_version_and_deploy%'
       OR (tool_name = 'Bash' AND tool_input LIKE '%gh pr create%'))
-    ORDER BY id DESC LIMIT ?`, [sinceEpoch, limit]);
+    ORDER BY +id DESC LIMIT ?`, [sinceEpoch, limit]);
   const gitCalls = read(`SELECT id, session_db_id, prompt_number, tool_name, tool_input, tool_response, created_at_epoch FROM tool_uses
     WHERE created_at_epoch >= ? AND tool_name = 'Bash' AND tool_input LIKE '%git%' AND tool_input NOT LIKE '%gh pr create%'
       AND (tool_input LIKE '%commit%' OR tool_input LIKE '%push%' OR tool_input LIKE '%checkout -b%' OR tool_input LIKE '%switch -c%')
     ORDER BY id DESC LIMIT ?`, [sinceEpoch, limit]);
   const productCalls = [...publishingCalls, ...gitCalls];
   const productObservations = read(`SELECT id, memory_session_id, prompt_number, files_modified, created_at_epoch FROM observations
-    WHERE created_at_epoch >= ? AND (${FILE_EXTENSION_PATTERN}) ORDER BY id DESC LIMIT ?`, [sinceEpoch, limit]);
+    WHERE created_at_epoch >= ? AND (${FILE_EXTENSION_PATTERN}) ORDER BY +id DESC LIMIT ?`, [sinceEpoch, limit]);
   // Bucket copies the Stop hook made; a database from before the table existed has none (safeRead answers []).
   const productDeliverables = read(`SELECT id, project, content_session_id, platform_source, title, kind, source_path, bucket_path, created_at_epoch
     FROM deliverables WHERE created_at_epoch >= ? ORDER BY id DESC LIMIT ?`, [sinceEpoch, limit]);
