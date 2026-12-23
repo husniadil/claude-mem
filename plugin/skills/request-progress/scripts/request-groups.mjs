@@ -3151,13 +3151,20 @@ function evidenceIds(value, max, label) {
 function overfullLists(entry) {
   return [["milestones", entry.milestones, 12], ["preferences", entry.preferences, 10], ["outcome.regressions", entry.outcome?.regressions, 10], ["outcome.changes", entry.outcome?.changes, 12]].filter(([, list, max]) => Array.isArray(list) && list.length > max).map(([label, list, max]) => `${label} has ${list.length} entries; it must have at most ${max}. Merge or drop at least ${list.length - max}.`);
 }
+function misplacedFields(outcome) {
+  const inside = ["summary", "narrative", "milestones", "preferences", "evidence"].filter((field) => outcome && typeof outcome === "object" && field in outcome);
+  return inside.length ? [`outcome holds ${inside.join(" and ")}, which belong to the review itself. Close outcome before them.`] : [];
+}
+function fullLists(previous) {
+  return [["milestones", previous?.milestones], ["outcome.changes", previous?.outcome?.changes]].filter(([, list]) => list?.length >= 12).map(([label, list]) => `${label} is full: ${list.length} of 12. For each new entry you add, leave out 1 old one first, at most ${list.length - mustKeep(list.length)}. With 1 new entry, answer with 11 old and 1 new.`);
+}
 function lostEntries(entry, conversations, previous) {
   if (!previous || !reviewIsCurrent(previous, conversations, 0)) return [];
   return [["milestones", entry.milestones, previous.milestones, "text"], ["outcome.changes", entry.outcome?.changes, previous.outcome?.changes, "what"]].flatMap(([label, list, before, field]) => {
     if (!before?.length) return [];
     const words = new Set((Array.isArray(list) ? list : []).map((item) => String(item?.[field] ?? "").trim()));
     const kept = before.filter((item) => words.has(item[field])).length;
-    const least = Math.max(1, before.length - Math.max(2, Math.floor(before.length / 4)));
+    const least = mustKeep(before.length);
     return kept >= least ? [] : [`${label} keeps ${kept} of the previous review's ${before.length} entries word for word; it must keep at least ${least}. Copy them back from \`previousReview\`, in place of any you reworded, then add the new ones, at most 12 in all.`];
   });
 }
@@ -3173,7 +3180,7 @@ function validateProgress(entry, knownGroups, previous = null) {
   for (const field of ["startedAt", "shippedAt", "lastActivityAt"]) if (!isIsoOrNull(entry[field] ?? null)) throw new TypeError(`${field} must be an ISO date or null.`);
   if (entry.state === "shipped" && (entry.percent !== 100 || !entry.shippedAt)) throw new TypeError("A shipped request needs percent 100 and shippedAt.");
   if (entry.state !== "shipped" && entry.shippedAt) throw new TypeError("Only a shipped request has shippedAt.");
-  const refused = [...overfullLists(entry), ...lostEntries(entry, basis.conversations, previous)];
+  const refused = [...misplacedFields(entry.outcome), ...overfullLists(entry), ...lostEntries(entry, basis.conversations, previous)];
   if (refused.length) throw new TypeError(refused.join(" "));
   const milestones = entry.milestones ?? [], preferences = entry.preferences ?? [];
   if (!Array.isArray(milestones) || milestones.length > 12) throw new TypeError("milestones must be an array of at most 12.");
@@ -3545,7 +3552,8 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
           observations: observations.all(platform, sessionId, since2).map((row) => ({ id: row.id, at: iso3(row.created_at_epoch), type: row.type, title: row.title, subtitle: row.subtitle }))
         };
       });
-      return print2({ ...details, conversations, mode: amendSince ? "amend" : "full", amendSince, reviewBasis: { checkedThrough: iso3(now), conversations: keys.sort() } });
+      const full = amendSince ? fullLists(previous) : [];
+      return print2({ ...details, conversations, mode: amendSince ? "amend" : "full", amendSince, ...full.length ? { fullLists: full } : {}, reviewBasis: { checkedThrough: iso3(now), conversations: keys.sort() } });
     }
     const { due, ungrouped } = pendingReviews(ledger, db(), since());
     const limit = option(args, "limit", 48);
@@ -3603,7 +3611,7 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
   if (command === "refresh-needs") return print2(refreshNeeds({ dir, database: db(), now, days: option(args, "days", 14), localDeviceId: localDeviceId2 }));
   throw new TypeError("Usage: request-groups.mjs candidates|grouping-input|judge|apply|pending|show|record-progress|story-input|record-story|focus-input|record-focus|refresh-needs (see file header).");
 }
-var DATA_DIR2, LEDGER_DIR, AGENT_WRITTEN_PROMPTS_FILE, DAY_MS2, GOALS_STALE_MS, MAX_CONVERSATIONS_PER_LINKING_LIST, PROGRESS_STATES, PREFERENCE_KINDS, USAGE_LEVELS, VALUE_LEVELS, LINK_KINDS, MAX_READINGS, iso3, groupIdFor, emptyGroups, isIsoOrNull, OVER_LIMIT_TOLERANCE, overLimit, evidenceList, STORY_NARRATIVE_MAX, FOCUS_ASK_CHARS, CONVERSATIONS_PER_QUERY, groupConversations, records, otherPassHash, focusAreaRecord, AREA_NAME_MAX, AREA_SENTENCE_MAX, requireDeviceId, GROUPING_BATCH, FOCUS_BATCH, CLOSED_STATES;
+var DATA_DIR2, LEDGER_DIR, AGENT_WRITTEN_PROMPTS_FILE, DAY_MS2, GOALS_STALE_MS, MAX_CONVERSATIONS_PER_LINKING_LIST, PROGRESS_STATES, PREFERENCE_KINDS, USAGE_LEVELS, VALUE_LEVELS, LINK_KINDS, MAX_READINGS, iso3, groupIdFor, emptyGroups, isIsoOrNull, OVER_LIMIT_TOLERANCE, overLimit, evidenceList, mustKeep, STORY_NARRATIVE_MAX, FOCUS_ASK_CHARS, CONVERSATIONS_PER_QUERY, groupConversations, records, otherPassHash, focusAreaRecord, AREA_NAME_MAX, AREA_SENTENCE_MAX, requireDeviceId, GROUPING_BATCH, FOCUS_BATCH, CLOSED_STATES;
 var init_request_groups = __esm({
   "src/services/work-view/request-groups.mjs"() {
     "use strict";
@@ -3630,6 +3638,7 @@ var init_request_groups = __esm({
     OVER_LIMIT_TOLERANCE = 1.25;
     overLimit = (value, max) => typeof value === "string" && value.length > Math.floor(max * OVER_LIMIT_TOLERANCE);
     evidenceList = (value) => (Array.isArray(value) ? value : []).map(String).slice(0, 8);
+    mustKeep = (count) => Math.max(1, count - Math.max(2, Math.floor(count / 4)));
     STORY_NARRATIVE_MAX = 12e3;
     FOCUS_ASK_CHARS = 400;
     CONVERSATIONS_PER_QUERY = 400;
