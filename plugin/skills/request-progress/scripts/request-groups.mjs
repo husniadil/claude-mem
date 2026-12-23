@@ -3151,11 +3151,15 @@ function evidenceIds(value, max, label) {
 function overfullLists(entry) {
   return [["milestones", entry.milestones, 12], ["preferences", entry.preferences, 10], ["outcome.regressions", entry.outcome?.regressions, 10], ["outcome.changes", entry.outcome?.changes, 12]].filter(([, list, max]) => Array.isArray(list) && list.length > max).map(([label, list, max]) => `${label} has ${list.length} entries; it must have at most ${max}. Merge or drop at least ${list.length - max}.`);
 }
-function refuseLostMilestones(milestones, conversations, previous) {
-  const before = previous?.milestones?.length ?? 0;
-  if (!before || !reviewIsCurrent(previous, [...new Set(conversations)], 0)) return;
-  const least = Math.max(1, before - Math.max(2, Math.floor(before / 4)));
-  if (milestones.length < least) throw new TypeError(`milestones has ${milestones.length} entries, and the previous review it amends has ${before}; it must have at least ${least}. Copy the milestones of \`previousReview\` word for word, then add the new ones.`);
+function lostEntries(entry, conversations, previous) {
+  if (!previous || !reviewIsCurrent(previous, conversations, 0)) return [];
+  return [["milestones", entry.milestones, previous.milestones, "text"], ["outcome.changes", entry.outcome?.changes, previous.outcome?.changes, "what"]].flatMap(([label, list, before, field]) => {
+    if (!before?.length) return [];
+    const words = new Set((Array.isArray(list) ? list : []).map((item) => String(item?.[field] ?? "").trim()));
+    const kept = before.filter((item) => words.has(item[field])).length;
+    const least = Math.max(1, before.length - Math.max(2, Math.floor(before.length / 4)));
+    return kept >= least ? [] : [`${label} keeps ${kept} of the previous review's ${before.length} entries word for word; it must keep at least ${least}. Copy them back from \`previousReview\`, in place of any you reworded, then add the new ones, at most 12 in all.`];
+  });
 }
 function validateProgress(entry, knownGroups, previous = null) {
   if (!entry || typeof entry !== "object") throw new TypeError("Progress must be an object.");
@@ -3169,11 +3173,10 @@ function validateProgress(entry, knownGroups, previous = null) {
   for (const field of ["startedAt", "shippedAt", "lastActivityAt"]) if (!isIsoOrNull(entry[field] ?? null)) throw new TypeError(`${field} must be an ISO date or null.`);
   if (entry.state === "shipped" && (entry.percent !== 100 || !entry.shippedAt)) throw new TypeError("A shipped request needs percent 100 and shippedAt.");
   if (entry.state !== "shipped" && entry.shippedAt) throw new TypeError("Only a shipped request has shippedAt.");
-  const overfull = overfullLists(entry);
-  if (overfull.length) throw new TypeError(overfull.join(" "));
+  const refused = [...overfullLists(entry), ...lostEntries(entry, basis.conversations, previous)];
+  if (refused.length) throw new TypeError(refused.join(" "));
   const milestones = entry.milestones ?? [], preferences = entry.preferences ?? [];
   if (!Array.isArray(milestones) || milestones.length > 12) throw new TypeError("milestones must be an array of at most 12.");
-  refuseLostMilestones(milestones, basis.conversations, previous);
   if (!Array.isArray(preferences) || preferences.length > 10) throw new TypeError("preferences must be an array of at most 10.");
   return {
     groupId: entry.groupId,
