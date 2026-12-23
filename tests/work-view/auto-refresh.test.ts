@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AutoRefreshWorker } from '../../src/services/work-view/auto-refresh-worker.mjs';
-import { buildRefreshTask, CAREFUL_RETRY_MODELS, FOCUS_ANSWER_SCHEMA, GROUPING_ANSWER_SCHEMA, STEP_MODELS } from '../../src/services/work-view/refresh-task.js';
+import { buildRefreshTask, CAREFUL_RETRY_MODELS, FOCUS_ANSWER_SCHEMA, GROUPING_ANSWER_SCHEMA, parseAgentJson, STEP_MODELS } from '../../src/services/work-view/refresh-task.js';
 import { readLedger, runCli } from '../../src/services/work-view/request-groups.mjs';
 import { scratchDir } from '../helpers/scratch-dir.js';
 import { everyRequestInOther, focusInputFrom, focusWriter, isOtherPass } from '../helpers/fake-focus-writer.js';
@@ -185,6 +185,37 @@ describe('automatic refresh scheduler', () => {
   });
 });
 
+// husni fork: the shapes of real answers kept in failed-answers on proxenos.
+describe('parseAgentJson', () => {
+  const answer = { reviews: [{ groupId: 'g_1', outcome: { changes: [{ what: 'a "quoted" ]}', evidence: ['1', '2'] }] } }] };
+  const body = JSON.stringify(answer).slice(0, -']}]}}]}'.length);
+
+  it('puts right the brackets that close an answer, whatever is wrong with them', () => {
+    expect(parseAgentJson(`${body}]}]}}]}`)).toEqual(answer);
+    for (const [wrong, closing] of [['one missing', ']}]}]}'], ['one too many', ']}]}}]}]}'], ['a wrong one between', ']}]}]}]}'], ['out of order', ']}]}}}]'], ['spaced', ']}]} ]\n}'], ['the last one missing', ']}]}}]']] as const) {
+      expect([wrong, parseAgentJson(`${body}${closing}`)]).toEqual([wrong, answer]);
+      expect([wrong, parseAgentJson(`Here it is:\n\`\`\`json\n${body}${closing}\n\`\`\``)]).toEqual([wrong, answer]);
+    }
+    expect(parseAgentJson(`${body}]}]}]}]}</final`)).toEqual(answer);
+    // Recorded Oct 23 from Codex: its last array is closed twice.
+    const recorded = parseAgentJson(readFileSync(join(import.meta.dir, '..', 'fixtures', 'codex', 'grouping-answer-malformed.txt'), 'utf8'));
+    expect(recorded.groups.map((group: any) => [group.title, group.conversations.length])).toEqual([['Release cards for My Work', 1], ['Check whether the old branch is still needed', 1]]);
+    expect(recorded.ignored).toHaveLength(2);
+  });
+
+  it('refuses an answer that was cut off, or is broken before its end', () => {
+    // Cut off: more than one bracket is missing, so what was left out is unknown.
+    expect(() => parseAgentJson(`${body}]}]`)).toThrow(/JSON Parse error/);
+    expect(() => parseAgentJson('{"reviews":[{"groupId":"g_1","milestones":[{"text":"a"},{"text":"b"},{"te')).toThrow(/JSON Parse error/);
+    expect(() => parseAgentJson('{"reviews":[{"groupId":"g_1","evidence":["1"]},{"groupId":"g_2","sum')).toThrow(/JSON Parse error/);
+    // A bracket is wrong between two reviews.
+    expect(() => parseAgentJson('{"reviews":[{"groupId":"g_1","outcome":{"changes":[]},{"groupId":"g_2"}]}')).toThrow(/JSON Parse error/);
+    expect(() => parseAgentJson('{"reviews":[{"groupId":"g_1"}]},{"groupId":"g_2"}]}')).toThrow(/JSON Parse error/);
+    expect(() => parseAgentJson('{"narrative":"never closed}]}')).toThrow(/JSON Parse error/);
+    expect(() => parseAgentJson('No JSON here.')).toThrow('The answer held no JSON object.');
+  });
+});
+
 describe('refresh task', () => {
   it('Claude Code gets only read-only tools: Read, Grep, Glob and memory search, with no Bash, Write or bypass', () => {
     const task = buildRefreshTask({ localDeviceId: () => '', needs: { due: 2, ungrouped: 1, goalsStale: true, unplaced: 0, needed: true }, reason: 'scheduled', dataDir: '/data', ledgerDir: '/data/work-view', pluginRoot: '/plugin', openDatabase: handle(fixtureDatabase()), now: () => NOW });
@@ -293,10 +324,11 @@ describe('Codex grouping answers', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it('a malformed answer (recorded Oct 23 Codex output: arrays closed twice) fails loudly with the raw answer kept', async () => {
+  it('an answer broken before its end fails loudly with the raw answer kept', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-codex-malformed-'));
     try {
-      const malformed = readFileSync(join(FIXTURES, 'grouping-answer-malformed.txt'), 'utf8');
+      const malformed = readFileSync(join(FIXTURES, 'grouping-answer-malformed.txt'), 'utf8').replace('],"ignored"', ']],"ignored"');
+      expect(malformed).toContain(']],"ignored"');
       const prompts: string[] = [];
       const ask = async (prompt: string) => { prompts.push(prompt); return malformed; };
       const error = await groupingTask(dir, fixtureDatabase()).run(ask, 'codex').then(() => null, failure => failure as Error);

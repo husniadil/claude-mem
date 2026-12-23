@@ -333,6 +333,24 @@ function overfullLists(entry) {
     .map(([label, list, max]) => `${label} has ${list.length} entries; it must have at most ${max}. Merge or drop at least ${list.length - max}.`);
 }
 
+/** husni fork: the review's own fields found inside `outcome`, which was then closed too late. Nothing reads them there, so
+ * they would be dropped in silence: 10 of the 39 answers whose closing brackets the refresh could put right. */
+function misplacedFields(outcome) {
+  const inside = ['summary', 'narrative', 'milestones', 'preferences', 'evidence'].filter((field) => outcome && typeof outcome === 'object' && field in outcome);
+  return inside.length ? [`outcome holds ${inside.join(' and ')}, which belong to the review itself. Close outcome before them.`] : [];
+}
+
+/** The entries of a saved list an amended review must keep word for word. */
+const mustKeep = (count) => Math.max(1, count - Math.max(2, Math.floor(count / 4)));
+
+/** husni fork: what `show` tells the reviewer about a saved list with no room left, so it need not count. Left to count,
+ * gpt-6-luna added the new entry to both full lists and answered with 13 of each, in the first answer and in the retry. */
+export function fullLists(previous) {
+  return [['milestones', previous?.milestones], ['outcome.changes', previous?.outcome?.changes]]
+    .filter(([, list]) => list?.length >= 12)
+    .map(([label, list]) => `${label} is full: ${list.length} of 12. For each new entry you add, leave out 1 old one first, at most ${list.length - mustKeep(list.length)}. With 1 new entry, answer with 11 old and 1 new.`);
+}
+
 /** husni fork: an amended review answers with the whole of its milestones and changes, so one that lacks most of the saved
  * entries has left them out or rewritten them, and saving it would lose them for good (gpt-6-luna gave 1, 2, 3 and 6 of
  * 12 milestones, and 10 with none in the saved words). Dropping or merging a few stays allowed: two, or a quarter of a
@@ -343,7 +361,7 @@ function lostEntries(entry, conversations, previous) {
     if (!before?.length) return [];
     const words = new Set((Array.isArray(list) ? list : []).map((item) => String(item?.[field] ?? '').trim()));
     const kept = before.filter((item) => words.has(item[field])).length;
-    const least = Math.max(1, before.length - Math.max(2, Math.floor(before.length / 4)));
+    const least = mustKeep(before.length);
     return kept >= least ? [] : [`${label} keeps ${kept} of the previous review's ${before.length} entries word for word; it must keep at least ${least}. Copy them back from \`previousReview\`, in place of any you reworded, then add the new ones, at most 12 in all.`];
   });
 }
@@ -362,7 +380,7 @@ export function validateProgress(entry, knownGroups, previous = null) {
   if (entry.state === 'shipped' && (entry.percent !== 100 || !entry.shippedAt)) throw new TypeError('A shipped request needs percent 100 and shippedAt.');
   if (entry.state !== 'shipped' && entry.shippedAt) throw new TypeError('Only a shipped request has shippedAt.');
   // In one refusal, since the refresh asks again only once.
-  const refused = [...overfullLists(entry), ...lostEntries(entry, basis.conversations, previous)];
+  const refused = [...misplacedFields(entry.outcome), ...overfullLists(entry), ...lostEntries(entry, basis.conversations, previous)];
   if (refused.length) throw new TypeError(refused.join(' '));
   const milestones = entry.milestones ?? [], preferences = entry.preferences ?? [];
   if (!Array.isArray(milestones) || milestones.length > 12) throw new TypeError('milestones must be an array of at most 12.');
@@ -887,8 +905,9 @@ export function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now
           observations: observations.all(platform, sessionId, since).map((row) => ({ id: row.id, at: iso(row.created_at_epoch), type: row.type, title: row.title, subtitle: row.subtitle })),
         };
       });
+      const full = amendSince ? fullLists(previous) : [];
       // The reviewer passes reviewBasis back to record-progress unchanged.
-      return print({ ...details, conversations, mode: amendSince ? 'amend' : 'full', amendSince, reviewBasis: { checkedThrough: iso(now), conversations: keys.sort() } });
+      return print({ ...details, conversations, mode: amendSince ? 'amend' : 'full', amendSince, ...(full.length ? { fullLists: full } : {}), reviewBasis: { checkedThrough: iso(now), conversations: keys.sort() } });
     }
     const { due, ungrouped } = pendingReviews(ledger, db(), since());
     const limit = option(args, 'limit', 48);

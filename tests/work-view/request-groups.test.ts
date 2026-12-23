@@ -120,6 +120,8 @@ describe('overall requests and progress reviews', () => {
   expect(validateProgress(base, groups).outcome).toBeNull();
   expect(() => validateProgress({ ...base, outcome: { usage: { level: 'popular', text: 'x' } } }, groups)).toThrow(/usage.level/);
   expect(() => validateProgress({ ...base, outcome: { changes: [{ what: 'x' }] } }, groups)).toThrow(/why/);
+  // husni fork: an outcome closed too late swallows the fields after it, which nothing would read there.
+  expect(() => validateProgress({ ...base, outcome: { ...outcome, preferences: [], evidence: ['obs 1'] } }, groups)).toThrow('outcome holds preferences and evidence, which belong to the review itself. Close outcome before them.');
 });
 
   it('CLI round trip: apply groups, see them due, record a review, then nothing is due', () => {
@@ -520,7 +522,14 @@ describe('overall requests and progress reviews', () => {
       milestones: milestones.map(text => ({ at: null, text })), outcome: { changes: changes.map(what => ({ what, why: 'Asked for.' })) }, reviewBasis: basis })], NOW + 2 * DAY);
     const saved = () => { const review = readLedger(dir).progress[group]; return [review.milestones.length, review.outcome.changes.length]; };
     const refusal = (label: string, kept: number, before: number, least: number) => `${label} keeps ${kept} of the previous review's ${before} entries word for word; it must keep at least ${least}. Copy them back from \`previousReview\`, in place of any you reworded, then add the new ones, at most 12 in all.`;
+    // husni fork: show names the saved lists that are full and what to leave out, so the reviewer need not count.
+    const shownFull = (now = NOW + 3 * DAY) => run(['show', group], now).fullLists;
+    const note = (label: string) => `${label} is full: 12 of 12. For each new entry you add, leave out 1 old one first, at most 3. With 1 new entry, answer with 11 old and 1 new.`;
+    expect(amend).not.toHaveProperty('fullLists');
+    amended(texts(1, 11), texts(1, 12));
+    expect(shownFull()).toEqual([note('outcome.changes')]);
     amended(texts(1, 12), texts(1, 12));
+    expect(shownFull()).toEqual([note('milestones'), note('outcome.changes')]);
     expect(() => amended(texts(1, 8), texts(1, 12))).toThrow(refusal('milestones', 8, 12, 9));
     // As many entries as before, in other words.
     expect(() => amended(texts(1, 12, 'Reworded'), texts(1, 12))).toThrow(refusal('milestones', 0, 12, 9));
@@ -544,6 +553,9 @@ describe('overall requests and progress reviews', () => {
     expect(full.mode).toBe('full');
     expect(full.conversations.find((conversation: { conversationKey: string }) => conversation.conversationKey === key('a')).asks).toHaveLength(2);
     // Written from scratch, so it is not held to the previous review's entries.
+    // The saved review is full, but this one does not amend it.
+    expect(full.previousReview.milestones).toHaveLength(12);
+    expect(full).not.toHaveProperty('fullLists');
     amended(texts(1, 2, 'Afresh'), [], full.reviewBasis);
     expect(saved()).toEqual([2, 0]);
   } finally { rmSync(dir, { recursive: true, force: true }); }

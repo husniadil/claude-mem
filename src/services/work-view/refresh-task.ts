@@ -119,12 +119,39 @@ function inlineSkill(path: string): string {
   return readFileSync(path, 'utf8').replaceAll('${CLAUDE_SKILL_DIR}', join(path, '..'));
 }
 
+/** husni fork: the same JSON with the brackets that close it put right, or null when it is broken anywhere else. Models
+ * write a long answer whole and then close it with a bracket too many, too few or the wrong one: 43 of the 57
+ * unreadable answers kept on proxenos from Oct 29 to Dec 19. Nothing follows those brackets, so what is still open
+ * says what they must be. More than one missing means the answer was cut off, and is left refused. */
+function closeJson(json: string): string | null {
+  const body = json.replace(/[\]}\s]+$/, '');
+  const open: string[] = [];
+  let inString = false;
+  for (let index = 0; index < body.length; index++) {
+    const char = body[index];
+    if (inString) { if (char === '\\') index++; else if (char === '"') inString = false; }
+    else if (char === '"') inString = true;
+    else if (char === '{') open.push('}');
+    else if (char === '[') open.push(']');
+    else if ((char === '}' || char === ']') && open.pop() !== char) return null;
+  }
+  const written = json.slice(body.length).replace(/\s/g, '');
+  if (inString || written.length < open.length - 1) return null;
+  return body + open.reverse().join('');
+}
+
 /** The first JSON object in an agent's answer, with or without code fences. */
 export function parseAgentJson(text: string): any {
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
   if (start === -1 || end < start) throw new Error('The answer held no JSON object.');
-  return JSON.parse(text.slice(start, end + 1));
+  const json = text.slice(start, end + 1);
+  try { return JSON.parse(json); }
+  catch (error) {
+    const closed = closeJson(json + /^[\]\s]*/.exec(text.slice(end + 1))![0]);
+    if (closed === null) throw error;
+    try { return JSON.parse(closed); } catch { throw error; }
+  }
 }
 
 const pad = (value: number) => String(value).padStart(2, '0');
