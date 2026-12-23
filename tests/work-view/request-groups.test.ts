@@ -513,28 +513,39 @@ describe('overall requests and progress reviews', () => {
     const amend = run(['show', group], NOW + 2 * DAY);
     expect(amend).toMatchObject({ mode: 'amend', amendSince: new Date(NOW).toISOString(), previousReview: { percent: 40 } });
     expect(amend.conversations[0].asks.map((ask: { text: string }) => ask.text)).toEqual(['Now add the release date to each card']);
-    // husni fork: an amended review that left out most of the saved milestones is refused, and the saved ones stay.
-    const amended = (count: number, basis = amend.reviewBasis) => run(['record-progress', write('r.json', { groupId: group, state: 'in-progress', percent: 50, summary: 'Under way.', milestones: Array.from({ length: count }, (_, index) => ({ at: null, text: `Milestone ${index + 1}` })), reviewBasis: basis })], NOW + 2 * DAY);
-    const saved = () => readLedger(dir).progress[group].milestones.length;
-    amended(12);
-    expect(() => amended(8)).toThrow('milestones has 8 entries, and the previous review it amends has 12; it must have at least 9. Copy the milestones of `previousReview` word for word, then add the new ones.');
-    expect(saved()).toBe(12);
-    amended(9);
-    expect(saved()).toBe(9);
-    amended(7);
-    amended(5);
-    amended(3);
-    expect(() => amended(0)).toThrow('milestones has 0 entries, and the previous review it amends has 3; it must have at least 1.');
-    amended(1);
-    amended(12);
+    // husni fork: an amended review that left out or reworded most of the saved milestones or changes is refused, and the
+    // saved ones stay.
+    const texts = (from: number, to: number, prefix = 'Entry') => Array.from({ length: to - from + 1 }, (_, index) => `${prefix} ${from + index}`);
+    const amended = (milestones: string[], changes: string[] = [], basis = amend.reviewBasis) => run(['record-progress', write('r.json', { groupId: group, state: 'in-progress', percent: 50, summary: 'Under way.',
+      milestones: milestones.map(text => ({ at: null, text })), outcome: { changes: changes.map(what => ({ what, why: 'Asked for.' })) }, reviewBasis: basis })], NOW + 2 * DAY);
+    const saved = () => { const review = readLedger(dir).progress[group]; return [review.milestones.length, review.outcome.changes.length]; };
+    const refusal = (label: string, kept: number, before: number, least: number) => `${label} keeps ${kept} of the previous review's ${before} entries word for word; it must keep at least ${least}. Copy them back from \`previousReview\`, in place of any you reworded, then add the new ones, at most 12 in all.`;
+    amended(texts(1, 12), texts(1, 12));
+    expect(() => amended(texts(1, 8), texts(1, 12))).toThrow(refusal('milestones', 8, 12, 9));
+    // As many entries as before, in other words.
+    expect(() => amended(texts(1, 12, 'Reworded'), texts(1, 12))).toThrow(refusal('milestones', 0, 12, 9));
+    expect(() => amended(texts(1, 12), texts(12, 12))).toThrow(refusal('outcome.changes', 1, 12, 9));
+    // Every list's trouble in one refusal, over its limit and lost entries alike.
+    expect(() => amended(texts(1, 13), texts(1, 3))).toThrow(`milestones has 13 entries; it must have at most 12. Merge or drop at least 1. ${refusal('outcome.changes', 3, 12, 9)}`);
+    expect(saved()).toEqual([12, 12]);
+    // Three old ones made room for three new ones.
+    amended(texts(4, 15), texts(4, 15));
+    expect(saved()).toEqual([12, 12]);
+    amended(texts(4, 12), texts(4, 12));
+    amended(texts(4, 10), texts(4, 10));
+    amended(texts(4, 8), texts(4, 8));
+    amended(texts(4, 6), texts(4, 6));
+    expect(() => amended([], [])).toThrow(`${refusal('milestones', 0, 3, 1)} ${refusal('outcome.changes', 0, 3, 1)}`);
+    amended([' Entry 4 '], texts(4, 4));
+    amended(texts(4, 15), texts(4, 15));
     // A merged-in conversation changes what was reviewed: a full review again.
     run(['apply', write('d2.json', { groups: [{ title: 'Release cards', conversations: [key('a'), key('b')], links: [{ kind: 'shared-work-list', conversations: [key('a'), key('b')], evidence: 'work list "release-cards" in repo/tree' }] }] })]);
     const full = run(['show', group], NOW + 2 * DAY);
     expect(full.mode).toBe('full');
     expect(full.conversations.find((conversation: { conversationKey: string }) => conversation.conversationKey === key('a')).asks).toHaveLength(2);
-    // Written from scratch, so its milestones are not held to the previous review's.
-    amended(2, full.reviewBasis);
-    expect(saved()).toBe(2);
+    // Written from scratch, so it is not held to the previous review's entries.
+    amended(texts(1, 2, 'Afresh'), [], full.reviewBasis);
+    expect(saved()).toEqual([2, 0]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
