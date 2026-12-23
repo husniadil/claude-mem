@@ -83,7 +83,7 @@ Split the due groups into batches of about 8 and give each batch to a subagent, 
 >    - `percent`: 0 not started · 10–30 exploring or planning · 40–70 building · 80–95 in review, PR open or awaiting release · 100 shipped only.
 >    - `startedAt` (earliest ask), `shippedAt` (only when shipped), `lastActivityAt`, as ISO dates.
 >    - `summary` (≤280 chars, what it delivers for the person), `narrative` (≤1200 chars: how the build went, including turns, rework and lessons), `milestones` (≤12, dated, each `text` ≤200 chars, each citing observation ids or PR numbers in `evidence`).
->    - `outcome`, for any request that shipped or released something (omit it otherwise). Research it, then answer from evidence only; "no-evidence" and "unclear" are honest answers:
+>    - `outcome`, for any request that shipped or released something, and for any whose `previousReview` already has one: when amending, keep that one whatever the `state` is, `abandoned` and `in-progress` included. Omit it otherwise. Research it, then answer from evidence only; "no-evidence" and "unclear" are honest answers:
 >      - `landed`: `{text, at, evidence}` where and how it shipped: merged PR, release version, deploy, published page.
 >      - `usage`: `{level: in-use | some-use | no-evidence | unknown, text, evidence}`. Look for the owner or users coming back to it in later asks, observations of it running, analytics or logs the agents checked, issues filed against it.
 >      - `value`: `{level: high | medium | low | unclear, text, evidence}` for us: did later work build on it, did the owner praise, rely on or replace it, did it remove a cost or a chore.
