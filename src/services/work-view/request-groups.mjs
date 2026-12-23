@@ -333,8 +333,18 @@ function overfullLists(entry) {
     .map(([label, list, max]) => `${label} has ${list.length} entries; it must have at most ${max}. Merge or drop at least ${list.length - max}.`);
 }
 
-/** Progress reviews are agent assessments; keep them bounded and dated. */
-export function validateProgress(entry, knownGroups) {
+/** husni fork: an amended review answers with the whole milestone list, so a list much shorter than the saved one is an
+ * answer that left the old milestones out (gpt-6-luna gave 1, 2, 3 and 6 of 12), and saving it would lose them for good.
+ * Merging or dropping a few stays allowed: two, or a quarter of a longer list, but never the whole list. */
+function refuseLostMilestones(milestones, conversations, previous) {
+  const before = previous?.milestones?.length ?? 0;
+  if (!before || !reviewIsCurrent(previous, [...new Set(conversations)], 0)) return;
+  const least = Math.max(1, before - Math.max(2, Math.floor(before / 4)));
+  if (milestones.length < least) throw new TypeError(`milestones has ${milestones.length} entries, and the previous review it amends has ${before}; it must have at least ${least}. Copy the milestones of \`previousReview\` word for word, then add the new ones.`);
+}
+
+/** Progress reviews are agent assessments; keep them bounded and dated. `previous` is the group's saved review, if any. */
+export function validateProgress(entry, knownGroups, previous = null) {
   if (!entry || typeof entry !== 'object') throw new TypeError('Progress must be an object.');
   if (!knownGroups[entry.groupId]) throw new TypeError(`Unknown group ${entry.groupId}.`);
   const basis = entry.reviewBasis;
@@ -350,6 +360,7 @@ export function validateProgress(entry, knownGroups) {
   if (overfull.length) throw new TypeError(overfull.join(' '));
   const milestones = entry.milestones ?? [], preferences = entry.preferences ?? [];
   if (!Array.isArray(milestones) || milestones.length > 12) throw new TypeError('milestones must be an array of at most 12.');
+  refuseLostMilestones(milestones, basis.conversations, previous);
   if (!Array.isArray(preferences) || preferences.length > 10) throw new TypeError('preferences must be an array of at most 10.');
   return {
     groupId: entry.groupId, state: entry.state, percent: entry.percent,
@@ -880,7 +891,8 @@ export function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now
   }
   if (command === 'record-progress') {
     const ledger = readLedger(dir);
-    const reviewed = validateProgress(readInput(args[0] ?? '-'), ledger.groups.groups);
+    const input = readInput(args[0] ?? '-');
+    const reviewed = validateProgress(input, ledger.groups.groups, ledger.progress[input?.groupId]);
     const checkedAt = iso(now);
     const previous = ledger.progress[reviewed.groupId];
     // The story is retold only from reviews whose facts moved; reworded prose and review timestamps are not news.

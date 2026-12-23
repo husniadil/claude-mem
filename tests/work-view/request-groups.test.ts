@@ -513,11 +513,28 @@ describe('overall requests and progress reviews', () => {
     const amend = run(['show', group], NOW + 2 * DAY);
     expect(amend).toMatchObject({ mode: 'amend', amendSince: new Date(NOW).toISOString(), previousReview: { percent: 40 } });
     expect(amend.conversations[0].asks.map((ask: { text: string }) => ask.text)).toEqual(['Now add the release date to each card']);
+    // husni fork: an amended review that left out most of the saved milestones is refused, and the saved ones stay.
+    const amended = (count: number, basis = amend.reviewBasis) => run(['record-progress', write('r.json', { groupId: group, state: 'in-progress', percent: 50, summary: 'Under way.', milestones: Array.from({ length: count }, (_, index) => ({ at: null, text: `Milestone ${index + 1}` })), reviewBasis: basis })], NOW + 2 * DAY);
+    const saved = () => readLedger(dir).progress[group].milestones.length;
+    amended(12);
+    expect(() => amended(8)).toThrow('milestones has 8 entries, and the previous review it amends has 12; it must have at least 9. Copy the milestones of `previousReview` word for word, then add the new ones.');
+    expect(saved()).toBe(12);
+    amended(9);
+    expect(saved()).toBe(9);
+    amended(7);
+    amended(5);
+    amended(3);
+    expect(() => amended(0)).toThrow('milestones has 0 entries, and the previous review it amends has 3; it must have at least 1.');
+    amended(1);
+    amended(12);
     // A merged-in conversation changes what was reviewed: a full review again.
     run(['apply', write('d2.json', { groups: [{ title: 'Release cards', conversations: [key('a'), key('b')], links: [{ kind: 'shared-work-list', conversations: [key('a'), key('b')], evidence: 'work list "release-cards" in repo/tree' }] }] })]);
     const full = run(['show', group], NOW + 2 * DAY);
     expect(full.mode).toBe('full');
     expect(full.conversations.find((conversation: { conversationKey: string }) => conversation.conversationKey === key('a')).asks).toHaveLength(2);
+    // Written from scratch, so its milestones are not held to the previous review's.
+    amended(2, full.reviewBasis);
+    expect(saved()).toBe(2);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
