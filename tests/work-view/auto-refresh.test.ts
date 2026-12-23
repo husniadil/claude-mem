@@ -225,7 +225,8 @@ describe('refresh task', () => {
         if (prompt.includes("Do only section 2")) {
           const supplied = prompt.split(`--- ${file} ---\n`)[1];
           expect(supplied).toBeDefined();
-          const [show] = JSON.parse(supplied);
+          // The re-ask supplies the refused review as a second file.
+          const [show] = JSON.parse(supplied.split('\n\n--- ')[0]);
           suppliedBasis = show.reviewBasis;
           // husni fork: the model is told to leave reviewBasis out; the refresh copies it from show.
           expect(prompt).toMatch(/without reviewBasis: the refresh copies it from that group's show output/);
@@ -234,6 +235,7 @@ describe('refresh task', () => {
           // The first answer leaves the summary empty; the refusal is sent back and fixed.
           if (reviewAnswers++ === 0) return JSON.stringify({ reviews: [{ groupId: show.groupId, state: 'in-progress', percent: 40, summary: '' }] });
           expect(prompt).toMatch(/refused for these groups/);
+          expect(prompt).toContain(`--- ${/The refused reviews are in (\S+\.json)/.exec(prompt)![1]} ---`);
           // A reviewBasis the model sends anyway is replaced with the one show gave.
           return JSON.stringify({ reviews: [{ groupId: show.groupId, state: 'in-progress', percent: 40, summary: 'Cards are being built.', reviewBasis: { checkedThrough: '2000-01-01T00:00:00.000Z', conversations: [] } }] });
         }
@@ -444,6 +446,44 @@ describe('focus step', () => {
       expect(readFocus(database, { localDeviceId: '' }).focusAreaIdByAnchor.size).toBe(3);
       expect(readLedger(dir).story.narrative).toBe('Under way.');
       expect(task.steps.map(timing => timing.step)).toEqual(['review', 'focus', 'focus', 'story']);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  // husni fork: a review one milestone past a full list was asked for again with the refusal alone, amended the same
+  // saved review again and came back one past it again, run after run.
+  it('a refused review is handed back to be corrected, for the refused request only', async () => {
+    const dir = scratchDir('auto-refresh-review-corrected');
+    try {
+      const database = fixtureDatabase();
+      requests(database, dir, ['b', 'c']);
+      const writer = focusWriter(database);
+      const reviewPrompts: string[] = [];
+      let refused: any = null, handedBack: any = null;
+      const milestones = Array.from({ length: 13 }, (_, index) => ({ at: new Date(NOW - (13 - index) * 1000).toISOString(), text: `Milestone ${index + 1}`, evidence: [] }));
+      const ask = async (prompt: string) => {
+        if (prompt.includes('Do only section 2')) {
+          reviewPrompts.push(prompt);
+          if (reviewPrompts.length === 1) {
+            const answer = JSON.parse(reviewAll(prompt));
+            refused = answer.reviews[0] = { ...answer.reviews[0], milestones };
+            return JSON.stringify(answer);
+          }
+          handedBack = JSON.parse(readFileSync(/The refused reviews are in (\S+\.json)/.exec(prompt)![1], 'utf8'));
+          return JSON.stringify({ reviews: handedBack.reviews.map((review: any) => ({ ...review, milestones: review.milestones.slice(1) })) });
+        }
+        if (isOtherPass(prompt)) return JSON.stringify({ placements: [], proposals: [] });
+        if (prompt.includes('Do only section 3')) return everyRequestInOther(prompt);
+        return JSON.stringify({ narrative: 'Under way.', preferences: [] });
+      };
+      const task = buildRefreshTask({ localDeviceId: () => '', needs: { due: 3, ungrouped: 0, goalsStale: false, unplaced: 3, needed: true }, reason: 'scheduled', dataDir: dir, ledgerDir: dir, pluginRoot: PLUGIN_ROOT, openDatabase: handle(database), now: () => NOW, saveFocus: writer.save });
+      await task.run(ask, 'claude-code');
+      expect(reviewPrompts).toHaveLength(2);
+      expect(reviewPrompts[0]).not.toContain('The refused reviews are in');
+      expect(reviewPrompts[1]).toContain(`${refused.groupId}: milestones has 13 entries; it must have at most 12. Merge or drop at least 1.`);
+      expect(handedBack).toEqual({ reviews: [refused] });
+      const { progress } = readLedger(dir);
+      expect(Object.keys(progress)).toHaveLength(3);
+      expect(progress[refused.groupId].milestones.map((milestone: any) => milestone.text)).toEqual(milestones.slice(1).map(milestone => milestone.text));
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

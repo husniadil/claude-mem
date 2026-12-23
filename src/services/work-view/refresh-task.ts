@@ -372,30 +372,39 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & { ste
 
       const due: Array<{ groupId: string }> = cli(['pending', '--days', '14', '--limit', '1000000']).groups;
       let reviewed = 0;
-      /** One batch of reviews. Like step(), but a refusal re-asks only for the groups that were refused. */
+      /** One batch of reviews. Like step(), but a refusal re-asks only for the groups that were refused.
+       * husni fork: the re-ask is given the refused reviews to correct. It runs in a fresh session, so with the refusal
+       * alone it amended the same saved review again: one already at 12 milestones came back with 13 both times, was
+       * never saved, and failed on every check (proxenos, 9 runs in a row on Dec 20). */
       const reviewBatch = async (groups: Array<{ groupId: string }>) => {
         let shows = groups.map(group => cli(['show', group.groupId]));
         // husni fork: reviewBasis is copied from show here rather than by the model. Asked to copy that JSON string
         // verbatim, a model dropped a bracket at the end of a 14 KB answer (Oct 29), and the whole answer was unreadable.
         const basisById = new Map<string, unknown>(shows.map(show => [show.groupId, show.reviewBasis]));
         let refusals: string[] = [];
+        let refusedReviews: Array<{ groupId?: string }> = [];
         let text = '';
         for (let attempt = 0; attempt < 2 && shows.length; attempt++) {
           text = await ask([
             requestProgress, '---', readOnly,
             `Do only section 2's review for the groups whose \`show\` output is in ${writeInput('show', shows)}: decide each one from the evidence as the reviewer task describes (amend the previous review for a group in "amend" mode). Reply with only {"reviews": [<one record-progress input per group, without reviewBasis: the refresh copies it from that group's show output>]}.`,
             refusals.length ? `Your previous answer was refused for these groups:\n${refusals.join('\n')}\nFix them and answer again for those groups only.` : '',
-          ].join('\n\n'), attempt === 0 ? STEP_MODELS.review : CAREFUL_RETRY_MODELS);
+            refusedReviews.length ? `The refused reviews are in ${writeInput('refused-reviews', { reviews: refusedReviews })}. Do not review those groups again: copy each refused review and correct only what its refusal names. A list with too many entries must come back shorter: remove as many entries as the refusal says, from every list it names (it can name both \`milestones\` and \`outcome.changes\`), by leaving out the least important ones or merging two that tell one thread. Keep every other entry and field word for word.` : '',
+          ].filter(Boolean).join('\n\n'), attempt === 0 ? STEP_MODELS.review : CAREFUL_RETRY_MODELS);
           let reviews: Array<{ groupId?: string }> = [];
           try { const answer = parseAgentJson(text); reviews = Array.isArray(answer.reviews) ? answer.reviews : []; }
           catch { /* Every group in this batch is refused below as "no review was given". */ }
           refusals = [];
+          refusedReviews = [];
           const recorded = new Set<string>();
           for (const review of reviews) {
             // A group outside this batch gets no basis, so the validator still refuses it.
             const reviewBasis = basisById.get(String(review.groupId));
             try { cli(['record-progress'], reviewBasis ? { ...review, reviewBasis } : review); recorded.add(String(review.groupId)); reviewed++; }
-            catch (error) { refusals.push(`${review.groupId}: ${error instanceof Error ? error.message : String(error)}`); }
+            catch (error) {
+              refusals.push(`${review.groupId}: ${error instanceof Error ? error.message : String(error)}`);
+              if (reviewBasis) refusedReviews.push(review);
+            }
           }
           shows = shows.filter(show => !recorded.has(show.groupId));
           for (const show of shows) if (!refusals.some(line => line.startsWith(`${show.groupId}:`))) refusals.push(`${show.groupId}: no review was given.`);

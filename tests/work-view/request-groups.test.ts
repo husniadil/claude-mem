@@ -87,6 +87,11 @@ describe('overall requests and progress reviews', () => {
   const groups = { g_000000000001: { title: 'Cards' } };
   const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 40, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
   const milestone = (evidence: unknown) => ({ ...base, milestones: [{ at: '2026-10-02T00:00:00Z', text: 'Cards drawn.', evidence }] });
+  // husni fork: every list over its limit is named with its count, so one re-ask can fix them all.
+  const entries = (count: number, entry: object) => Array.from({ length: count }, () => entry);
+  expect(() => validateProgress({ ...base, milestones: entries(13, { text: 'm' }), outcome: { changes: entries(14, { what: 'w', why: 'y' }) } }, groups))
+    .toThrow('milestones has 13 entries; it must have at most 12. Merge or drop at least 1. outcome.changes has 14 entries; it must have at most 12. Merge or drop at least 2.');
+  expect(validateProgress({ ...base, milestones: entries(12, { text: 'm' }) }, groups).milestones).toHaveLength(12);
   expect(validateProgress({ ...base, evidence: ['obs 1', 2] }, groups).evidence).toEqual(['obs 1', '2']);
   expect(validateProgress({ ...base, evidence: 'obs 1' }, groups).evidence).toEqual(['obs 1']);
   expect(validateProgress({ ...base, evidence: '  ' }, groups).evidence).toEqual([]);

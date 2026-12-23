@@ -325,6 +325,14 @@ function evidenceIds(value, max, label) {
   return value.map(String).slice(0, max);
 }
 
+/** husni fork: every list of a review that is over its limit, each with its count, in one refusal. Told only "at most
+ * 12", a model answered with 13 again, and a review over in both milestones and changes heard of the first alone. */
+function overfullLists(entry) {
+  return [['milestones', entry.milestones, 12], ['preferences', entry.preferences, 10], ['outcome.regressions', entry.outcome?.regressions, 10], ['outcome.changes', entry.outcome?.changes, 12]]
+    .filter(([, list, max]) => Array.isArray(list) && list.length > max)
+    .map(([label, list, max]) => `${label} has ${list.length} entries; it must have at most ${max}. Merge or drop at least ${list.length - max}.`);
+}
+
 /** Progress reviews are agent assessments; keep them bounded and dated. */
 export function validateProgress(entry, knownGroups) {
   if (!entry || typeof entry !== 'object') throw new TypeError('Progress must be an object.');
@@ -338,6 +346,8 @@ export function validateProgress(entry, knownGroups) {
   for (const field of ['startedAt', 'shippedAt', 'lastActivityAt']) if (!isIsoOrNull(entry[field] ?? null)) throw new TypeError(`${field} must be an ISO date or null.`);
   if (entry.state === 'shipped' && (entry.percent !== 100 || !entry.shippedAt)) throw new TypeError('A shipped request needs percent 100 and shippedAt.');
   if (entry.state !== 'shipped' && entry.shippedAt) throw new TypeError('Only a shipped request has shippedAt.');
+  const overfull = overfullLists(entry);
+  if (overfull.length) throw new TypeError(overfull.join(' '));
   const milestones = entry.milestones ?? [], preferences = entry.preferences ?? [];
   if (!Array.isArray(milestones) || milestones.length > 12) throw new TypeError('milestones must be an array of at most 12.');
   if (!Array.isArray(preferences) || preferences.length > 10) throw new TypeError('preferences must be an array of at most 10.');
